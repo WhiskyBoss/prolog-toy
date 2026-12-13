@@ -1,0 +1,653 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prolog 玩具 Prolog Toy｜合一、回溯與 SLD 解析樹</title>
+<style>
+:root{--bg:#10131c;--panel:#1a1f2e;--panel2:#232a3f;--ink:#e9edf7;--mut:#9fabc4;--acc:#ffb454;--acc2:#5fd0c5;--bad:#ff7a7a;--line:#323c57}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,"PingFang TC","Microsoft JhengHei","Noto Sans TC",sans-serif;background:var(--bg);color:var(--ink);line-height:1.55}
+header{padding:20px 16px 8px;max-width:1180px;margin:0 auto}
+h1{margin:0 0 4px;font-size:1.55rem}h1 .en{color:var(--acc);font-size:1rem;font-weight:600}
+.sub{color:var(--mut);margin:0 0 10px;font-size:.95rem}
+.warn{background:#3a2c14;border:1px solid #8a6a2f;border-radius:10px;padding:10px 14px;font-size:.9rem;margin:10px 0}
+.warn b{color:var(--acc)}
+main{max-width:1180px;margin:0 auto;padding:8px 16px 24px;display:grid;grid-template-columns:1fr;gap:14px}
+@media(min-width:920px){main{grid-template-columns:minmax(0,1.15fr) minmax(320px,1fr)}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px}
+.card h2{margin:0 0 10px;font-size:1.05rem}.card h2 .en{color:var(--mut);font-size:.8rem;font-weight:500}
+textarea,input[type=text],select{width:100%;background:#12172a;color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:10px;font-size:.98rem;font-family:ui-monospace,Menlo,Consolas,monospace}
+textarea{min-height:240px;resize:vertical}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0}
+button{background:var(--panel2);color:var(--ink);border:1px solid var(--line);border-radius:9px;padding:7px 13px;font-size:.92rem;cursor:pointer;font-family:inherit}
+button:hover{border-color:var(--acc)}button:disabled{opacity:.45;cursor:not-allowed}
+button.primary{background:var(--acc2);color:#06231f;border-color:var(--acc2);font-weight:700}
+input[type=range]{accent-color:var(--acc);flex:1;min-width:100px}
+label{font-size:.9rem;color:var(--mut)}
+pre.out{background:#0b0e18;border:1px solid var(--line);border-radius:10px;padding:10px;min-height:70px;white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,Menlo,Consolas,monospace;margin:0;font-size:.93rem}
+pre.out .err{color:var(--bad)}pre.out .sol{color:var(--acc2)}
+#trace{background:#0b0e18;border:1px solid var(--line);border-radius:10px;padding:10px;max-height:380px;overflow:auto;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.86rem}
+#trace .ev{padding:1px 6px;border-radius:5px;white-space:pre-wrap;word-break:break-word}
+#trace .ev.cur{background:#3a2c14;outline:1px solid var(--acc)}
+#trace .ev.fail{color:var(--bad)}#trace .ev.sol{color:var(--acc2);font-weight:700}
+#trace .ev.call{color:var(--ink)}#trace .ev.exit{color:var(--mut)}
+.msg{font-size:.92rem;min-height:1.4em}.msg.err{color:var(--bad)}.msg.ok{color:var(--acc2)}
+code{font-family:ui-monospace,Menlo,Consolas,monospace;color:var(--acc2)}
+.small{font-size:.88rem;color:var(--mut)}
+footer{max-width:1180px;margin:0 auto;padding:0 16px 28px;color:var(--mut);font-size:.86rem}
+</style>
+</head>
+<body>
+<header>
+<h1>Prolog 玩具 <span class="en">Prolog Toy</span></h1>
+<p class="sub">宣告事實與規則，讓引擎用合一（unification）+ 回溯（backtracking）搜尋答案，並逐步看 SLD 解析過程。</p>
+<div class="warn"><b>簡化說明（誠實標示）：</b>教學尺度子集 — 支援事實／規則、串列 <code>[a,b|T]</code>、<code>is</code> 算術、比較、<code>=</code>／<code>\=</code>、否定即失敗 <code>\+</code>、cut <code>!</code>、<code>findall</code> 與內建程式庫 <code>member/2</code>、<code>append/3</code>；<b>不支援</b> DCG、模組、<code>assert/retract</code>、約束邏輯。Occurs check 可開關（真 Prolog 預設多半關閉以求速度）。搜尋有步數上限，左遞迴規則仍可能跑到上限才停。</div>
+</header>
+<main>
+<section class="card">
+<h2>知識庫編輯器 <span class="en">Facts &amp; Rules</span></h2>
+<div class="row">
+<label for="preset">預設範例</label>
+<select id="preset" style="width:auto;flex:1;min-width:180px"></select>
+</div>
+<textarea id="db" spellcheck="false" aria-label="Prolog 知識庫"></textarea>
+<div class="row">
+<label><input type="checkbox" id="occurs"> Occurs check（合一時檢查循環綁定）</label>
+</div>
+<p class="small">語法：事實 <code>parent(tom, bob).</code>、規則 <code>grandparent(X,Z) :- parent(X,Y), parent(Y,Z).</code>、註解以 <code>%</code> 開頭。變數大寫開頭，原子小寫開頭。</p>
+</section>
+<section>
+<div class="card">
+<h2>查詢 <span class="en">Query</span></h2>
+<div class="row">
+<input type="text" id="query" style="flex:1;min-width:180px" placeholder="例如：grandparent(tom, Who)." aria-label="Prolog 查詢">
+</div>
+<div class="row">
+<button id="btnQuery" class="primary">▶ 查詢（第一個解）</button>
+<button id="btnNext" disabled>⏭ 下一個解</button>
+<button id="btnAll">全部解</button>
+</div>
+<p class="msg" id="msg" role="status"></p>
+<pre class="out" id="solutions"></pre>
+</div>
+<div class="card" style="margin-top:14px">
+<h2>SLD 解析追蹤 <span class="en">Resolution trace（逐步）</span></h2>
+<div class="row">
+<button id="btnPrev">◀ 上一步</button>
+<input type="range" id="traceSlider" min="0" max="0" value="0">
+<button id="btnNextStep">下一步 ▶</button>
+<span id="tracePos" class="small"></span>
+</div>
+<div id="trace"></div>
+<p class="small">Call＝嘗試證明目標、Exit＝成功、Fail＝失敗回溯、Solution＝找到一組綁定。縮排代表遞迴深度（解析樹）。</p>
+</div>
+</section>
+</main>
+<footer>
+<p><b>免責聲明：</b>本頁為非營利教育用途的教學工具，實作的是 Prolog 子集，簡化已於上方標示，不保證與 ISO Prolog 完全相容。所有運算皆在本機瀏覽器執行，不上傳任何資料。</p>
+</footer>
+<script>
+(function(){
+'use strict';
+// ---------- Terms ----------
+// Var: {t:'var',name,id}  Atom: {t:'atom',name}  Num: {t:'num',v}
+// Compound: {t:'comp',f,args}  List sugar: comp '.' [head,tail], atom '[]'
+var varCounter=0;
+function Var(name){return {t:'var',name:name,id:varCounter++};}
+function Atom(name){return {t:'atom',name:name};}
+function Num(v){return {t:'num',v:v};}
+function Comp(f,args){return {t:'comp',f:f,args:args};}
+var NIL=Atom('[]');
+function isListTerm(x){return x.t==='comp'&&x.f==='.';}
+function printTerm(x,subst,seen){
+  subst=subst||{};seen=seen||{};
+  if(x.t==='var'){
+    if(seen[x.id])return x.name; // cyclic binding (occurs check off): stop unfolding
+    var bound=deref(x,subst);
+    if(bound.t==='var')return bound.name;
+    var nextSeen=Object.assign({},seen);nextSeen[x.id]=true;
+    return printTerm(bound,subst,nextSeen);
+  }
+  if(x.t==='num')return String(x.v);
+  if(x.t==='atom')return x.name==='[]'?'[]':(/^[a-z][A-Za-z0-9_]*$/.test(x.name)?x.name:"'"+x.name+"'");
+  if(isListTerm(x)){
+    var parts=[],cur=x;
+    while(true){
+      if(cur.t==='var'&&seen[cur.id]){parts.push('| '+cur.name);break;}
+      cur=deref(cur,subst);
+      if(cur.t==='atom'&&cur.name==='[]')break;
+      if(isListTerm(cur)){parts.push(printTerm(cur.args[0],subst,seen));cur=cur.args[1];}
+      else{parts.push('| '+printTerm(cur,subst,seen));break;}
+    }
+    // fix tail marker formatting
+    var s='[';
+    parts.forEach(function(p,i){
+      if(p.indexOf('| ')===0)s+=p;
+      else s+=(i?', ':'')+p;
+    });
+    return s+']';
+  }
+  return x.f+'('+x.args.map(function(a){return printTerm(a,subst,seen);}).join(', ')+')';
+}
+// ---------- Tokenizer ----------
+function tokenize(src){
+  var toks=[],i=0,n=src.length;
+  var multi=[':-','?-','\\+','\\=','=:=','=\\=','=<','>=','//'];
+  while(i<n){
+    var c=src[i];
+    if(/\s/.test(c)){i++;continue;}
+    if(c==='%'){while(i<n&&src[i]!=='\n')i++;continue;}
+    var matched=false;
+    for(var m=0;m<multi.length;m++){
+      if(src.substr(i,multi[m].length)===multi[m]){toks.push({k:'sym',v:multi[m]});i+=multi[m].length;matched=true;break;}
+    }
+    if(matched)continue;
+    if(c==="'"){
+      var j=i+1,s='';
+      while(j<n&&src[j]!=='\''){if(src[j]==='\\'&&j+1<n){s+=src[j+1];j+=2;}else{s+=src[j];j++;}}
+      if(j>=n)throw new Error('引號原子未結束');
+      toks.push({k:'atom',v:s});i=j+1;continue;
+    }
+    if(/[0-9]/.test(c)||(c==='-'&&/[0-9]/.test(src[i+1]||''))){
+      var numStr='';
+      if(c==='-'){numStr='-';i++;}
+      while(i<n&&/[0-9.]/.test(src[i])){
+        if(src[i]==='.'&&!/[0-9]/.test(src[i+1]||''))break;
+        numStr+=src[i];i++;
+      }
+      toks.push({k:'num',v:parseFloat(numStr)});continue;
+    }
+    if(/[A-Z_]/.test(c)){
+      var v='';while(i<n&&/[A-Za-z0-9_]/.test(src[i]))v+=src[i++];
+      toks.push({k:'var',v:v});continue;
+    }
+    if(/[a-z]/.test(c)){
+      var a='';while(i<n&&/[A-Za-z0-9_]/.test(src[i]))a+=src[i++];
+      toks.push({k:'atom',v:a});continue;
+    }
+    if('()[],|.;!'.indexOf(c)>=0){toks.push({k:'sym',v:c});i++;continue;}
+    if('=<>+-*/'.indexOf(c)>=0){toks.push({k:'sym',v:c});i++;continue;}
+    throw new Error('無法辨識的字元: '+c);
+  }
+  return toks;
+}
+// ---------- Parser (operator precedence, simplified) ----------
+// prec: ; 1100, , 1000, :- 1200 (clause level), is/=/comparisons 700, + - 500, * / // mod 400, unary - 200
+function Parser(toks){
+  this.toks=toks;this.pos=0;this.vars={};
+}
+Parser.prototype.peek=function(){return this.toks[this.pos];};
+Parser.prototype.next=function(){return this.toks[this.pos++];};
+Parser.prototype.expect=function(v){
+  var t=this.next();
+  if(!t||t.v!==v)throw new Error('預期 "'+v+'"，但遇到 '+(t?'"'+t.v+'"':'輸入結束'));
+};
+Parser.prototype.varFor=function(name){
+  if(name==='_')return Var('_');
+  if(!this.vars[name])this.vars[name]=Var(name);
+  return this.vars[name];
+};
+Parser.prototype.parseTerm=function(maxPrec){
+  var left=this.parsePrimary();
+  while(true){
+    var t=this.peek();
+    if(!t)break;
+    var op=null,prec=0;
+    if(t.k==='sym'&&t.v===';'){op=';';prec=1100;}
+    else if(t.k==='sym'&&t.v===','){op=',';prec=1000;}
+    else if(t.k==='atom'&&t.v==='is'){op='is';prec=700;}
+    else if(t.k==='sym'&&['=','\\=','=:=','=\\=','<','>','=<','>='].indexOf(t.v)>=0){op=t.v;prec=700;}
+    else if(t.k==='sym'&&(t.v==='+'||t.v==='-')){op=t.v;prec=500;}
+    else if(t.k==='sym'&&(t.v==='*'||t.v==='/'||t.v==='//')){op=t.v;prec=400;}
+    else if(t.k==='atom'&&t.v==='mod'){op='mod';prec=400;}
+    if(!op||prec>maxPrec)break;
+    this.next();
+    var right=this.parseTerm(prec-1);
+    left=Comp(op,[left,right]);
+  }
+  return left;
+};
+Parser.prototype.parsePrimary=function(){
+  var t=this.next();
+  if(!t)throw new Error('輸入意外結束');
+  if(t.k==='num')return Num(t.v);
+  if(t.k==='var')return this.varFor(t.v);
+  if(t.k==='sym'&&t.v==='!')return Atom('!');
+  if(t.k==='sym'&&t.v==='\\+')return Comp('\\+',[this.parseTerm(900)]);
+  if(t.k==='sym'&&t.v==='-')return Comp('-',[this.parsePrimary()]);
+  if(t.k==='sym'&&t.v==='('){
+    var inner=this.parseTerm(1200);
+    this.expect(')');
+    return inner;
+  }
+  if(t.k==='sym'&&t.v==='['){
+    if(this.peek()&&this.peek().v===']'){this.next();return NIL;}
+    var items=[];
+    while(true){
+      items.push(this.parseTerm(999));
+      var p=this.peek();
+      if(p&&p.v===','){this.next();continue;}
+      break;
+    }
+    var tail=NIL;
+    if(this.peek()&&this.peek().v==='|'){this.next();tail=this.parseTerm(999);}
+    this.expect(']');
+    var r=tail;
+    for(var i=items.length-1;i>=0;i--)r=Comp('.',[items[i],r]);
+    return r;
+  }
+  if(t.k==='atom'){
+    if(this.peek()&&this.peek().v==='('){
+      this.next();
+      var args=[];
+      while(true){
+        args.push(this.parseTerm(999));
+        var p2=this.peek();
+        if(p2&&p2.v===','){this.next();continue;}
+        break;
+      }
+      this.expect(')');
+      return Comp(t.v,args);
+    }
+    return Atom(t.v);
+  }
+  throw new Error('意外的 token: '+t.v);
+};
+function parseProgram(src){
+  var toks=tokenize(src),clauses=[],pos=0;
+  while(pos<toks.length){
+    var p=new Parser(toks);p.pos=pos;
+    var head=p.parseTerm(999);
+    var body=null;
+    if(p.peek()&&p.peek().v===':-'){p.next();body=p.parseTerm(1199);}
+    p.expect('.');
+    pos=p.pos;
+    clauses.push({head:head,body:body});
+  }
+  return clauses;
+}
+function parseQuery(src){
+  var s=src.trim();
+  if(s.indexOf('?-')===0)s=s.slice(2);
+  var p=new Parser(tokenize(s));
+  var goal=p.parseTerm(1199);
+  if(p.peek()&&p.peek().v==='.')p.next();
+  if(p.pos<p.toks.length)throw new Error('查詢尾端有多餘內容: '+p.toks[p.pos].v);
+  return {goal:goal,vars:p.vars};
+}
+// ---------- Unification ----------
+function deref(x,subst){
+  while(x.t==='var'&&subst[x.id]!==undefined)x=subst[x.id];
+  return x;
+}
+function occurs(v,x,subst){
+  x=deref(x,subst);
+  if(x.t==='var')return x.id===v.id;
+  if(x.t==='comp')return x.args.some(function(a){return occurs(v,a,subst);});
+  return false;
+}
+function unify(a,b,subst,occursCheck){
+  a=deref(a,subst);b=deref(b,subst);
+  if(a.t==='var'){
+    if(b.t==='var'&&a.id===b.id)return subst;
+    if(occursCheck&&occurs(a,b,subst))return null;
+    var s1=Object.assign({},subst);s1[a.id]=b;return s1;
+  }
+  if(b.t==='var'){
+    if(occursCheck&&occurs(b,a,subst))return null;
+    var s2=Object.assign({},subst);s2[b.id]=a;return s2;
+  }
+  if(a.t!==b.t)return null;
+  if(a.t==='atom')return a.name===b.name?subst:null;
+  if(a.t==='num')return a.v===b.v?subst:null;
+  if(a.t==='comp'){
+    if(a.f!==b.f||a.args.length!==b.args.length)return null;
+    var s=subst;
+    for(var i=0;i<a.args.length;i++){
+      s=unify(a.args[i],b.args[i],s,occursCheck);
+      if(!s)return null;
+    }
+    return s;
+  }
+  return null;
+}
+function rename(term,map){
+  if(term.t==='var'){
+    if(!map[term.id])map[term.id]=Var(term.name);
+    return map[term.id];
+  }
+  if(term.t==='comp')return Comp(term.f,term.args.map(function(a){return rename(a,map);}));
+  return term;
+}
+function evalArith(term,subst){
+  term=deref(term,subst);
+  if(term.t==='num')return term.v;
+  if(term.t==='var')throw new Error('算術運算式中有未綁定變數: '+term.name);
+  if(term.t==='comp'){
+    var a=term.args.map(function(x){return evalArith(x,subst);});
+    switch(term.f){
+      case '+':return a[0]+a[1];
+      case '-':return a.length===1?-a[0]:a[0]-a[1];
+      case '*':return a[0]*a[1];
+      case '/':return a[0]/a[1];
+      case '//':return Math.trunc(a[0]/a[1]);
+      case 'mod':return ((a[0]%a[1])+a[1])%a[1];
+      case 'abs':return Math.abs(a[0]);
+    }
+  }
+  throw new Error('不是算術運算式: '+printTerm(term,subst));
+}
+// ---------- Solver (SLD resolution, generator = backtracking) ----------
+var LIBRARY='member(X, [X|_]).\nmember(X, [_|T]) :- member(X, T).\n'+
+  'append([], Ys, Ys).\nappend([X|Xs], Ys, [X|Zs]) :- append(Xs, Ys, Zs).\n';
+function flattenGoals(term){
+  if(term.t==='comp'&&term.f===',')return flattenGoals(term.args[0]).concat(flattenGoals(term.args[1]));
+  return [term];
+}
+function createSolver(dbText,queryText,opts){
+  opts=opts||{};
+  var occursCheck=!!opts.occursCheck;
+  var maxSteps=opts.maxSteps||200000;
+  var clauses=parseProgram(dbText+'\n'+LIBRARY);
+  var q=parseQuery(queryText);
+  var trace=[];
+  var steps=0,output='';
+  function log(kind,depth,text){trace.push({kind:kind,depth:depth,text:text});}
+  function* solveGoals(goals,subst,depth,ctx){
+    if(!goals.length){yield subst;return;}
+    var first=goals[0],rest=goals.slice(1);
+    for(var sol of solveGoal(first,subst,depth,ctx)){
+      yield* solveGoals(rest,sol,depth,ctx);
+      if(ctx.cut)break; // cut prunes alternatives of goals before it
+    }
+  }
+  function* solveGoal(goal,subst,depth,ctx){
+    if(++steps>maxSteps)throw new Error('搜尋步數超過上限（'+maxSteps+'），可能有無窮遞迴（例如左遞迴規則）');
+    goal=deref(goal,subst);
+    var indent=depth;
+    // disjunction
+    if(goal.t==='comp'&&goal.f===';'){
+      log('call',indent,'Call: '+printTerm(goal,subst));
+      yield* solveGoals(flattenGoals(goal.args[0]),subst,depth,ctx);
+      if(!ctx.cut)yield* solveGoals(flattenGoals(goal.args[1]),subst,depth,ctx);
+      return;
+    }
+    if(goal.t==='atom'){
+      if(goal.name==='true'){log('exit',indent,'Exit: true');yield subst;return;}
+      if(goal.name==='fail'||goal.name==='false'){log('fail',indent,'Fail: fail');return;}
+      if(goal.name==='!'){log('exit',indent,'Exit: ! （cut：剪除回溯點）');ctx.cut=true;yield subst;return;}
+      if(goal.name==='nl'){output+='\n';yield subst;return;}
+    }
+    if(goal.t==='comp'){
+      var f=goal.f;
+      if(f==='\\+'){
+        log('call',indent,'Call: \\+ '+printTerm(goal.args[0],subst));
+        var inner=solveGoals(flattenGoals(goal.args[0]),subst,depth+1,{cut:false});
+        var firstTry=inner.next();
+        if(firstTry.done){log('exit',indent,'Exit: \\+ 成功（內層無解）');yield subst;}
+        else log('fail',indent,'Fail: \\+ 失敗（內層有解）');
+        return;
+      }
+      if(f==='is'){
+        try{
+          var val=evalArith(goal.args[1],subst);
+          var s=unify(goal.args[0],Num(val),subst,occursCheck);
+          log(s?'exit':'fail',indent,(s?'Exit: ':'Fail: ')+printTerm(goal,subst)+' → '+val);
+          if(s)yield s;
+        }catch(e){log('fail',indent,'Fail: '+printTerm(goal,subst)+'（'+e.message+'）');}
+        return;
+      }
+      if(f==='='){
+        var s2=unify(goal.args[0],goal.args[1],subst,occursCheck);
+        log(s2?'exit':'fail',indent,(s2?'Exit: ':'Fail: ')+printTerm(goal,subst));
+        if(s2)yield s2;
+        return;
+      }
+      if(f==='\\='){
+        var s3=unify(goal.args[0],goal.args[1],subst,occursCheck);
+        log(!s3?'exit':'fail',indent,(!s3?'Exit: ':'Fail: ')+printTerm(goal,subst));
+        if(!s3)yield subst;
+        return;
+      }
+      if(['=:=','=\\=','<','>','=<','>='].indexOf(f)>=0){
+        try{
+          var a=evalArith(goal.args[0],subst),b=evalArith(goal.args[1],subst);
+          var ok=f==='=:='?a===b:f==='=\\='?a!==b:f==='<'?a<b:f==='>'?a>b:f==='=<'?a<=b:a>=b;
+          log(ok?'exit':'fail',indent,(ok?'Exit: ':'Fail: ')+printTerm(goal,subst));
+          if(ok)yield subst;
+        }catch(e){log('fail',indent,'Fail: '+printTerm(goal,subst)+'（'+e.message+'）');}
+        return;
+      }
+      if(f==='var'||f==='nonvar'||f==='atom'||f==='number'||f==='compound'||f==='is_list'){
+        var arg=deref(goal.args[0],subst),ok2;
+        if(f==='var')ok2=arg.t==='var';
+        else if(f==='nonvar')ok2=arg.t!=='var';
+        else if(f==='atom')ok2=arg.t==='atom';
+        else if(f==='number')ok2=arg.t==='num';
+        else if(f==='compound')ok2=arg.t==='comp';
+        else{var cur=arg;while(isListTerm(deref(cur,subst)))cur=deref(cur,subst).args[1];
+          cur=deref(cur,subst);ok2=cur.t==='atom'&&cur.name==='[]';}
+        log(ok2?'exit':'fail',indent,(ok2?'Exit: ':'Fail: ')+printTerm(goal,subst));
+        if(ok2)yield subst;
+        return;
+      }
+      if(f==='write'||f==='writeln'){
+        output+=printTerm(goal.args[0],subst)+(f==='writeln'?'\n':'');
+        log('exit',indent,'Exit: '+printTerm(goal,subst));
+        yield subst;return;
+      }
+      if(f==='findall'){
+        var template=goal.args[0],subGoal=goal.args[1];
+        var results=[];
+        for(var sol2 of solveGoals(flattenGoals(subGoal),subst,depth+1,{cut:false})){
+          results.push(renameWithSubst(template,sol2));
+        }
+        var listTerm=NIL;
+        for(var i=results.length-1;i>=0;i--)listTerm=Comp('.',[results[i],listTerm]);
+        var s4=unify(goal.args[2],listTerm,subst,occursCheck);
+        log(s4?'exit':'fail',indent,(s4?'Exit: ':'Fail: ')+printTerm(goal,subst)+' → '+results.length+' 個');
+        if(s4)yield s4;
+        return;
+      }
+    }
+    // user-defined predicate: try clauses in order
+    log('call',indent,'Call: '+printTerm(goal,subst));
+    var anyClause=false,anySuccess=false;
+    for(var ci=0;ci<clauses.length;ci++){
+      var clause=clauses[ci];
+      var headF=clause.head.t==='comp'?clause.head.f:clause.head.name;
+      var headArity=clause.head.t==='comp'?clause.head.args.length:0;
+      var goalF=goal.t==='comp'?goal.f:goal.name;
+      var goalArity=goal.t==='comp'?goal.args.length:0;
+      if(headF!==goalF||headArity!==goalArity)continue;
+      anyClause=true;
+      var map={};
+      var head=rename(clause.head,map);
+      var s5=unify(goal,head,subst,occursCheck);
+      if(!s5){
+        log('fail',indent+1,'子句 #'+(ci+1)+' 頭部合一失敗: '+printTerm(head,subst));
+        continue;
+      }
+      var clauseCtx={cut:false};
+      if(!clause.body){
+        log('exit',indent,'Exit: '+printTerm(goal,s5)+'（事實 #'+(ci+1)+'）');
+        anySuccess=true;
+        yield s5;
+      }else{
+        var body=rename(clause.body,map);
+        log('call',indent+1,'使用規則 #'+(ci+1)+': '+printTerm(head,s5)+' :- …');
+        for(var sol3 of solveGoals(flattenGoals(body),s5,depth+1,clauseCtx)){
+          log('exit',indent,'Exit: '+printTerm(goal,sol3));
+          anySuccess=true;
+          yield sol3;
+          if(clauseCtx.cut)break;
+        }
+      }
+      if(clauseCtx.cut){
+        log('exit',indent,'! cut 生效：不再嘗試 '+goalF+'/'+goalArity+' 的其他子句');
+        break;
+      }
+    }
+    if(!anyClause)log('fail',indent,'Fail: '+printTerm(goal,subst)+'（無此述詞定義）');
+    else if(!anySuccess)log('fail',indent,'Fail: '+printTerm(goal,subst));
+  }
+  function renameWithSubst(term,subst){
+    term=deref(term,subst);
+    if(term.t==='var')return Var(term.name);
+    if(term.t==='comp')return Comp(term.f,term.args.map(function(a){return renameWithSubst(a,subst);}));
+    return term;
+  }
+  var gen=solveGoals(flattenGoals(q.goal),{},0,{cut:false});
+  var exhausted=false;
+  function nextSolution(){
+    if(exhausted)return null;
+    var r;
+    try{r=gen.next();}
+    catch(e){exhausted=true;throw e;}
+    if(r.done){exhausted=true;return null;}
+    var bindings={};
+    Object.keys(q.vars).forEach(function(name){
+      bindings[name]=printTerm(q.vars[name],r.value);
+    });
+    log('sol',0,'Solution: '+(Object.keys(bindings).length?
+      Object.keys(bindings).map(function(k){return k+' = '+bindings[k];}).join(', '):'true'));
+    return bindings;
+  }
+  return {
+    next:nextSolution,
+    all:function(limit){
+      var out=[],s;
+      while((s=nextSolution())!==null){
+        out.push(s);
+        if(limit&&out.length>=limit)break;
+      }
+      return out;
+    },
+    trace:trace,
+    getOutput:function(){return output;},
+    getSteps:function(){return steps;}
+  };
+}
+function query(dbText,queryText,opts){
+  var solver=createSolver(dbText,queryText,opts);
+  return solver.all(opts&&opts.limit);
+}
+var PRESETS=[
+ {name:'家族樹 Family Tree',
+  db:'% 事實：parent(父母, 子女)\nparent(tom, bob).\nparent(tom, liz).\nparent(bob, ann).\nparent(bob, pat).\nparent(pat, jim).\nparent(liz, sue).\n\n% 規則\n grandparent(X, Z) :- parent(X, Y), parent(Y, Z).\nancestor(X, Z) :- parent(X, Z).\nancestor(X, Z) :- parent(X, Y), ancestor(Y, Z).\nsibling(X, Y) :- parent(P, X), parent(P, Y), X \\= Y.',
+  query:'grandparent(tom, Who).'},
+ {name:'圖形路徑 Path Finding',
+  db:'% 有向邊 edge(起點, 終點)\nedge(a, b).\nedge(b, c).\nedge(c, d).\nedge(a, e).\nedge(e, d).\nedge(d, f).\n\n% 可達性（遞迴）\npath(X, Y) :- edge(X, Y).\npath(X, Y) :- edge(X, Z), path(Z, Y).',
+  query:'path(a, Where).'},
+ {name:'串列：member / append / 長度',
+  db:'% member/2 與 append/3 為內建程式庫，可直接用\nlen([], 0).\nlen([_|T], N) :- len(T, M), N is M + 1.\n\nsum_list([], 0).\nsum_list([H|T], S) :- sum_list(T, Rest), S is H + Rest.',
+  query:'append([1, 2], [3, 4], All).'},
+ {name:'Cut (!) 與分類',
+  db:'% 用 cut 避免多餘回溯：只取第一個符合的等級\n grade(Score, a) :- Score >= 90, !.\ngrade(Score, b) :- Score >= 80, !.\ngrade(Score, c) :- Score >= 70, !.\ngrade(_, f).\n\n% max with cut\nmax(X, Y, X) :- X >= Y, !.\nmax(_, Y, Y).',
+  query:'grade(85, G).'},
+ {name:'階乘與算術 Factorial',
+  db:'fact(0, 1) :- !.\nfact(N, F) :- N > 0, N1 is N - 1, fact(N1, F1), F is N * F1.\n\n% 否定即失敗範例：不是父母的人\nperson(tom). person(bob). person(ann).\nparent(tom, bob).\nchildless(X) :- person(X), \\+ parent(X, _).',
+  query:'fact(6, F).'}
+];
+window.__app={
+  createSolver:createSolver,query:query,parseProgram:parseProgram,
+  parseQuery:parseQuery,unify:unify,printTerm:printTerm,PRESETS:PRESETS
+};
+// ---- UI ----
+var $=function(id){return document.getElementById(id);};
+var presetSel=$('preset');
+PRESETS.forEach(function(p,i){
+  var o=document.createElement('option');o.value=i;o.textContent=p.name;presetSel.appendChild(o);
+});
+var solver=null,solutionCount=0,traceShown=0;
+function setMsg(text,kind){
+  var m=$('msg');m.textContent=text||'';m.className='msg '+(kind||'');
+}
+function renderTrace(){
+  var box=$('trace');box.innerHTML='';
+  if(!solver){$('tracePos').textContent='';return;}
+  var upto=Math.min(traceShown,solver.trace.length);
+  solver.trace.forEach(function(ev,i){
+    if(i>=upto)return;
+    var d=document.createElement('div');
+    d.className='ev '+ev.kind+(i===upto-1?' cur':'');
+    d.textContent='  '.repeat(ev.depth)+ev.text;
+    box.appendChild(d);
+  });
+  var slider=$('traceSlider');
+  slider.max=solver.trace.length;
+  slider.value=upto;
+  $('tracePos').textContent=upto+' / '+solver.trace.length+' 步';
+  var cur=box.querySelector('.cur');
+  if(cur&&cur.scrollIntoView)cur.scrollIntoView({block:'nearest'});
+}
+function showSolution(bindings){
+  var pre=$('solutions');
+  var span=document.createElement('span');span.className='sol';
+  var keys=Object.keys(bindings);
+  span.textContent=(++solutionCount)+'. '+(keys.length?
+    keys.map(function(k){return k+' = '+bindings[k];}).join(', '):'true')+'\n';
+  pre.appendChild(span);
+}
+function startQuery(){
+  $('solutions').innerHTML='';solutionCount=0;
+  try{
+    solver=createSolver($('db').value,$('query').value,{occursCheck:$('occurs').checked});
+  }catch(e){
+    solver=null;setMsg('✗ 語法錯誤：'+e.message,'err');renderTrace();return false;
+  }
+  return true;
+}
+function fetchNext(){
+  if(!solver)return;
+  try{
+    var sol=solver.next();
+    if(sol===null){
+      setMsg(solutionCount?'✓ 沒有更多解了（共 '+solutionCount+' 個）。':'✗ 無解（false）。',
+        solutionCount?'ok':'err');
+      $('btnNext').disabled=true;
+    }else{
+      showSolution(sol);
+      setMsg('找到第 '+solutionCount+' 個解。按「下一個解」回溯找更多。','ok');
+      $('btnNext').disabled=false;
+    }
+    var out=solver.getOutput();
+    if(out)$('solutions').textContent+=out;
+  }catch(e){
+    setMsg('✗ '+e.message,'err');
+    $('btnNext').disabled=true;
+  }
+  traceShown=solver.trace.length;
+  renderTrace();
+}
+$('btnQuery').addEventListener('click',function(){if(startQuery())fetchNext();});
+$('btnNext').addEventListener('click',fetchNext);
+$('btnAll').addEventListener('click',function(){
+  if(!startQuery())return;
+  try{
+    var sols=solver.all(200);
+    sols.forEach(showSolution);
+    setMsg(sols.length?'✓ 共 '+sols.length+' 個解'+(sols.length>=200?'（已達顯示上限 200）':'')+'。':'✗ 無解（false）。',
+      sols.length?'ok':'err');
+  }catch(e){setMsg('✗ '+e.message,'err');}
+  $('btnNext').disabled=true;
+  traceShown=solver.trace.length;
+  renderTrace();
+});
+$('btnPrev').addEventListener('click',function(){traceShown=Math.max(0,traceShown-1);renderTrace();});
+$('btnNextStep').addEventListener('click',function(){
+  if(solver)traceShown=Math.min(solver.trace.length,traceShown+1);renderTrace();});
+$('traceSlider').addEventListener('input',function(){traceShown=+$('traceSlider').value;renderTrace();});
+presetSel.addEventListener('change',function(){
+  var p=PRESETS[+presetSel.value];
+  $('db').value=p.db;$('query').value=p.query;
+  solver=null;$('solutions').innerHTML='';setMsg('','');renderTrace();
+});
+$('db').value=PRESETS[0].db;
+$('query').value=PRESETS[0].query;
+renderTrace();
+})();
+</script>
+</body>
+</html>
